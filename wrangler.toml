@@ -1,0 +1,8 @@
+name = "tg-bot-strs"
+main = "src/index.js"
+compatibility_date = "2026-12-31"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tgstars"
+database_id = "45f1830f-b00b-4bd1-a09e-8337ed9268f4"
