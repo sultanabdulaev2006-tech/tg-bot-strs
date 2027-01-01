@@ -4,9 +4,9 @@ const CONFIG = {
   ADMIN_ID: "7729315191",
   BANK_API_KEY: "bk_live_rPjgIqY-x5Fa4pX6-X896yhkqoYWR9DcQAM2GZXpji0",
   BANK_WEBHOOK_SECRET: "whsec_3e2w6iyalFMba_nNC8-h1Y_Z6gO3jVnEbW8jY5tIrxY",
+  BANK_API_BASE: "https://api.banka.bot",
+  WEBHOOK_PATH: "/banka/webhook",
 };
-
-const WEBHOOK_PATH = "/banka/webhook";
 
 const PACKAGES = {
   200: { stars: 200, rub: 100 },
@@ -45,7 +45,7 @@ export default {
       return new Response("OK", { status: 200 });
     }
 
-    if (request.method === "POST" && url.pathname === WEBHOOK_PATH) {
+    if (request.method === "POST" && url.pathname === CONFIG.WEBHOOK_PATH) {
       return handleBankWebhook(request, env, ctx);
     }
 
@@ -106,6 +106,56 @@ async function pushTx(db, tgId, delta, details) {
   const list = await kvGet(db, key, []);
   list.unshift({ delta, details, at: new Date().toISOString() });
   await kvSet(db, key, list.slice(0, 50));
+}
+
+async function createBankPayment({ orderId, amountRub, method, stars, tgId }) {
+  if (!CONFIG.BANK_API_KEY || CONFIG.BANK_API_KEY.startsWith("ВСТАВЬ_")) {
+    return { ok: false, error: "Не задан BANK_API_KEY" };
+  }
+
+  const res = await fetch(`${CONFIG.BANK_API_BASE}/v1/payments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${CONFIG.BANK_API_KEY}`,
+    },
+    body: JSON.stringify({
+      amount: amountRub,
+      currency: "RUB",
+      order_id: orderId,
+      method,
+      description: `Покупка ${stars} звёзд`,
+      metadata: { order_id: orderId, tg_id: tgId, stars, method },
+    }),
+  });
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    return {
+      ok: false,
+      error: data?.message || data?.error || `HTTP ${res.status}`,
+    };
+  }
+
+  const payUrl =
+    data.payment_url ||
+    data.pay_url ||
+    data.url ||
+    data.checkout_url ||
+    data.data?.payment_url ||
+    data.data?.pay_url ||
+    data.data?.url ||
+    "";
+
+  if (!payUrl || !/^https?:\/\//i.test(payUrl)) {
+    return { ok: false, error: "API не вернул ссылку на оплату" };
+  }
+
+  return {
+    ok: true,
+    payUrl,
+    paymentId: data.id || data.payment_id || data.data?.id || "",
+  };
 }
 
 async function handleUpdate(update, env) {
@@ -271,6 +321,14 @@ async function handleCallback(cq, db) {
     if (!pkg || !METHODS[method]) return;
 
     const orderId = `ord_${tgId}_${Date.now()}`;
+    const payment = await createBankPayment({
+      orderId,
+      amountRub: pkg.rub,
+      method,
+      stars: pkg.stars,
+      tgId,
+    });
+
     await kvSet(db, `order:${orderId}`, {
       id: orderId,
       tg_id: tgId,
@@ -279,22 +337,36 @@ async function handleCallback(cq, db) {
       rub: pkg.rub,
       method,
       status: "pending",
+      payment_id: payment.ok ? payment.paymentId : "",
+      pay_url: payment.ok ? payment.payUrl : "",
       created_at: new Date().toISOString(),
     });
 
     if (CONFIG.ADMIN_ID) {
       await tgSend(
         CONFIG.ADMIN_ID,
-        `🧾 <b>Новый заказ</b>\nID: <code>${orderId}</code>\nПокупатель: <code>${tgId}</code>\nПакет: <b>${pkg.stars} ★</b> (${pkg.rub} ₽)\nСпособ: <b>${METHODS[method]}</b>\nПодтвердить: <code>/confirm ${orderId}</code>`
+        `🧾 <b>Новый заказ</b>\nID: <code>${orderId}</code>\nПокупатель: <code>${tgId}</code>\nПакет: <b>${pkg.stars} ★</b> (${pkg.rub} ₽)\nСпособ: <b>${METHODS[method]}</b>\nAPI: ${payment.ok ? "ссылка создана" : esc(payment.error)}\nПодтвердить: <code>/confirm ${orderId}</code>`
+      );
+    }
+
+    if (!payment.ok) {
+      return tgEdit(
+        chatId,
+        messageId,
+        `⏳ Заказ <code>${orderId}</code> создан, но не удалось получить ссылку от BANKA BOT (${esc(payment.error)}). Попробуйте позже или обратитесь в поддержку.`,
+        { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
       );
     }
 
     return tgEdit(
       chatId,
       messageId,
-      `⏳ <b>Заказ создан</b>\n\nНомер: <code>${orderId}</code>\nПакет: <b>${pkg.stars} ★</b>\nСумма: <b>${pkg.rub} ₽</b>\nСпособ: <b>${METHODS[method]}</b>\n\nОплатите через BANKA BOT — после вебхука на <code>${WEBHOOK_PATH}</code> или подтверждения администратора звёзды зачислятся на баланс.`,
+      `💳 <b>Оплата заказа</b>\n\nНомер: <code>${orderId}</code>\nПакет: <b>${pkg.stars} ★</b>\nСумма: <b>${pkg.rub} ₽</b>\nСпособ: <b>${METHODS[method]}</b>\n\nНажмите кнопку ниже, чтобы перейти на страницу оплаты. После оплаты звёзды зачислятся автоматически.`,
       {
-        inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]],
+        inline_keyboard: [
+          [{ text: `🔗 Перейти к оплате (${METHODS[method]})`, url: payment.payUrl }],
+          [{ text: "⬅️ В меню", callback_data: "back_main" }],
+        ],
       }
     );
   }
@@ -375,7 +447,7 @@ async function handleCallback(cq, db) {
   }
 }
 
-async function handleBankWebhook(request, env, ctx) {
+async function handleBankWebhook(request, env) {
   const raw = await request.text();
   const sig = request.headers.get("X-Webhook-Signature") || "";
 
