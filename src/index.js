@@ -6,6 +6,8 @@ const CONFIG = {
   BANK_WEBHOOK_SECRET: "whsec_3e2w6iyalFMba_nNC8-h1Y_Z6gO3jVnEbW8jY5tIrxY",
 };
 
+const WEBHOOK_PATH = "/banka/webhook";
+
 const PACKAGES = {
   200: { stars: 200, rub: 100 },
   300: { stars: 300, rub: 150 },
@@ -43,7 +45,7 @@ export default {
       return new Response("OK", { status: 200 });
     }
 
-    if (request.method === "POST" && url.pathname === "/bank-webhook") {
+    if (request.method === "POST" && url.pathname === WEBHOOK_PATH) {
       return handleBankWebhook(request, env, ctx);
     }
 
@@ -290,7 +292,7 @@ async function handleCallback(cq, db) {
     return tgEdit(
       chatId,
       messageId,
-      `⏳ <b>Заказ создан</b>\n\nНомер: <code>${orderId}</code>\nПакет: <b>${pkg.stars} ★</b>\nСумма: <b>${pkg.rub} ₽</b>\nСпособ: <b>${METHODS[method]}</b>\n\nОплатите через BANKA BOT — после вебхука или подтверждения администратора звёзды зачислятся на баланс.`,
+      `⏳ <b>Заказ создан</b>\n\nНомер: <code>${orderId}</code>\nПакет: <b>${pkg.stars} ★</b>\nСумма: <b>${pkg.rub} ₽</b>\nСпособ: <b>${METHODS[method]}</b>\n\nОплатите через BANKA BOT — после вебхука на <code>${WEBHOOK_PATH}</code> или подтверждения администратора звёзды зачислятся на баланс.`,
       {
         inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]],
       }
