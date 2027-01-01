@@ -1,280 +1,379 @@
-const PACKAGES = {
-  "100": { stars: 100, price: 100 },
-  "500": { stars: 500, price: 450 },
-  "1000": { stars: 1000, price: 800 }
+
+const BANKA_API = "https://api.banka.bot";
+
+// Настройки бота
+const CONFIG = {
+  BOT_TOKEN: "9209629702:AAEIP_utq3hFk2hNk5blbP062suXTaEgnbs",
+  BOT_USERNAME: "Dcbjjffffnjfffbot",
+  BANK_API_KEY: "bk_live_rPjgIqY-x5Fa4pX6-X896yhkqoYWR9DcQAM2GZXpji0",
+  BANK_WEBHOOK_SECRET: "whsec_3e2w6iyalFMba_nNC8-h1Y_Z6gO3jVnEbW8jY5tIrxY",
+  ADMIN_ID: "7729315191",
+  PUBLIC_URL: "https://tg-bot-strs.sultanabdulaev2006.workers.dev",
 };
 
-const db = (env) => env.DB;
+const PACKAGES = {
+  "100": { stars: 100, rub: 100 },
+  "500": { stars: 500, rub: 450 },
+  "1000": { stars: 1000, rub: 800 },
+};
 
-async function tg(env, method, data) {
-  const r = await fetch(
-    `https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data)
-    }
-  );
-
-  const result = await r.json();
-  if (!result.ok) throw new Error("Telegram API error");
-  return result.result;
+function getDB(env) {
+  if (!env.DB) throw new Error("D1 binding DB not found");
+  return env.DB;
 }
 
-async function send(env, chat, text, keyboard) {
-  return tg(env, "sendMessage", {
-    chat_id: chat,
-    text,
-    parse_mode: "HTML",
-    reply_markup: keyboard
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8" },
   });
 }
 
-function menu() {
+async function telegram(env, method, payload) {
+  const response = await fetch(
+    `https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/${method}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+
+  const result = await response.json();
+
+  if (!response.ok || !result.ok) {
+    console.error("Telegram API error:", result);
+    throw new Error("Telegram API request failed");
+  }
+
+  return result.result;
+}
+
+async function sendText(env, chatId, text, reply_markup) {
+  return telegram(env, "sendMessage", {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+    ...(reply_markup ? { reply_markup } : {}),
+    disable_web_page_preview: true,
+  });
+}
+
+function mainKeyboard() {
   return {
     inline_keyboard: [
       [{ text: "🎁 Ежедневный бонус +4 ⭐", callback_data: "daily" }],
       [
-        { text: "⭐ Купить звёзды", callback_data: "buy" },
-        { text: "👥 Рефералы", callback_data: "refs" }
+        { text: "⭐ Купить звёзды", callback_data: "buy_menu" },
+        { text: "👥 Рефералы", callback_data: "referrals" },
       ],
-      [{ text: "💰 Мой баланс", callback_data: "balance" }]
-    ]
+      [{ text: "🔄 Обновить баланс", callback_data: "balance" }],
+    ],
   };
 }
 
-async function register(env, user, ref) {
-  const id = String(user.id);
-  const inviter = /^\d+$/.test(ref || "") && ref !== id
-    ? ref : null;
+async function showMain(env, chatId, userId) {
+  const db = getDB(env);
 
-  const result = await db(env).prepare(`
+  const user = await db.prepare(
+    "SELECT balance FROM users WHERE id = ?"
+  ).bind(userId).first();
+
+  await sendText(
+    env,
+    chatId,
+    `⭐ <b>ТВОЙ БАЛАНС: ${user?.balance ?? 0}</b>\n\nДобро пожаловать! Выбирай действие в меню ниже.`,
+    mainKeyboard()
+  );
+}
+
+async function registerUser(env, from, startPayload) {
+  const db = getDB(env);
+  const userId = String(from.id);
+
+  let inviterId = /^\d+$/.test(startPayload || "")
+    ? startPayload
+    : null;
+
+  if (inviterId === userId) inviterId = null;
+
+  if (inviterId) {
+    const inviterExists = await db.prepare(
+      "SELECT id FROM users WHERE id = ?"
+    ).bind(inviterId).first();
+
+    if (!inviterExists) inviterId = null;
+  }
+
+  const inserted = await db.prepare(`
     INSERT OR IGNORE INTO users
-    (id, username, first_name, balance, referred_by)
-    VALUES (?, ?, ?, 0, ?)
+    (id, username, first_name, balance, referred_by, created_at)
+    VALUES (?, ?, ?, 0, ?, datetime('now'))
   `).bind(
-    id,
-    user.username || "",
-    user.first_name || "",
-    inviter
+    userId,
+    from.username || null,
+    from.first_name || "",
+    inviterId
   ).run();
 
-  if (result.meta.changes > 0 && inviter) {
-    await db(env).batch([
-      db(env).prepare(`
-        UPDATE users SET balance = balance + 14 WHERE id = ?
-      `).bind(inviter),
+  if ((inserted.meta?.changes || 0) > 0 && inviterId) {
+    const inviter = await db.prepare(
+      "SELECT id FROM users WHERE id = ?"
+    ).bind(inviterId).first();
 
-      db(env).prepare(`
-        INSERT INTO transactions
-        (user_id, amount, type, reference, description)
-        VALUES (?, 14, 'referral', ?, 'Реферальная награда')
-      `).bind(inviter, `ref_${id}`)
-    ]);
+    if (inviter) {
+      await db.batch([
+        db.prepare(
+          "UPDATE users SET balance = balance + 14 WHERE id = ?"
+        ).bind(inviterId),
+
+        db.prepare(`
+          INSERT INTO transactions
+          (user_id, amount, type, reference, description, created_at)
+          VALUES (?, 14, 'referral', ?, 'Награда за приглашённого пользователя', datetime('now'))
+        `).bind(inviterId, `ref_${userId}`),
+      ]);
+    }
   }
 
-  return id;
+  return userId;
 }
 
-async function balance(env, chat, id) {
-  const user = await db(env).prepare(
-    "SELECT balance FROM users WHERE id = ?"
-  ).bind(id).first();
-
-  await send(
-    env,
-    chat,
-    `⭐ <b>ТВОЙ БАЛАНС: ${user?.balance || 0} ⭐</b>\n\nВыбери действие:`,
-    menu()
-  );
-}
-
-async function daily(env, chat, id) {
+async function handleDaily(env, chatId, userId) {
+  const db = getDB(env);
   const today = new Date().toISOString().slice(0, 10);
 
-  const result = await db(env).prepare(`
-    INSERT OR IGNORE INTO daily_claims (user_id, claim_date)
-    VALUES (?, ?)
-  `).bind(id, today).run();
+  const result = await db.prepare(`
+    INSERT OR IGNORE INTO daily_claims
+    (user_id, claim_date, created_at)
+    VALUES (?, ?, datetime('now'))
+  `).bind(userId, today).run();
 
-  if (!result.meta.changes) {
-    return send(env, chat, "⏳ Ты уже получил бонус сегодня!");
+  if ((result.meta?.changes || 0) === 0) {
+    await sendText(env, chatId,
+      "⏳ Сегодня ты уже получил ежедневный бонус. Возвращайся завтра!"
+    );
+    return;
   }
 
-  await db(env).batch([
-    db(env).prepare(`
-      UPDATE users SET balance = balance + 4 WHERE id = ?
-    `).bind(id),
+  await db.batch([
+    db.prepare(
+      "UPDATE users SET balance = balance + 4 WHERE id = ?"
+    ).bind(userId),
 
-    db(env).prepare(`
+    db.prepare(`
       INSERT INTO transactions
-      (user_id, amount, type, reference, description)
-      VALUES (?, 4, 'daily', ?, 'Ежедневный бонус')
-    `).bind(id, `daily_${id}_${today}`)
+      (user_id, amount, type, reference, description, created_at)
+      VALUES (?, 4, 'daily', ?, 'Ежедневный бонус', datetime('now'))
+    `).bind(userId, `daily_${userId}_${today}`),
   ]);
 
-  const user = await db(env).prepare(
+  const user = await db.prepare(
     "SELECT balance FROM users WHERE id = ?"
-  ).bind(id).first();
+  ).bind(userId).first();
 
-  await send(
+  await sendText(
     env,
-    chat,
-    `🎉 Начислено <b>+4 ⭐</b>\n\nТвой баланс: <b>${user.balance} ⭐</b>`,
-    menu()
+    chatId,
+    `🎉 Начислено <b>+4 ⭐</b>!\nТвой баланс: <b>${user.balance} ⭐</b>`
   );
 }
 
-async function referrals(env, chat, id) {
-  const username = env.BOT_USERNAME.replace("@", "");
+async function showReferrals(env, chatId, userId) {
+  const username = CONFIG.BOT_USERNAME.replace(/^@/, "");
+  const db = getDB(env);
 
-  const result = await db(env).prepare(`
-    SELECT COUNT(*) AS total FROM users WHERE referred_by = ?
-  `).bind(id).first();
+  const count = await db.prepare(
+    "SELECT COUNT(*) AS total FROM users WHERE referred_by = ?"
+  ).bind(userId).first();
 
-  const link = `https://t.me/${username}?start=${id}`;
+  const link = `https://t.me/${username}?start=${userId}`;
 
-  await send(
+  await sendText(
     env,
-    chat,
-    `👥 <b>РЕФЕРАЛЬНАЯ ПРОГРАММА</b>\n\nЗа каждого нового пользователя: <b>+14 ⭐</b>\n\nПриглашено: ${result.total}\n\nТвоя ссылка:\n<code>${link}</code>`,
+    chatId,
+    `👥 <b>ТВОЯ РЕФЕРАЛЬНАЯ ССЫЛКА</b>\n\nЗа каждого нового пользователя ты получишь <b>14 ⭐</b>.\n\nПриглашено: <b>${count?.total || 0}</b>\n\n<code>${link}</code>`,
     {
       inline_keyboard: [
         [{
           text: "📨 Поделиться ссылкой",
-          url: `https://t.me/share/url?url=${encodeURIComponent(link)}`
+          url: `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent("Заходи в бота и получай звёзды!")}`,
         }],
-        [{ text: "⬅️ Меню", callback_data: "balance" }]
-      ]
+        [{ text: "⬅️ В меню", callback_data: "balance" }],
+      ],
     }
   );
 }
 
-async function buyMenu(env, chat) {
-  await send(env, chat, "⭐ <b>ВЫБЕРИ ПАКЕТ:</b>", {
-    inline_keyboard: [
-      [{ text: "100 ⭐ — 100 ₽", callback_data: "buy:100" }],
-      [{ text: "500 ⭐ — 450 ₽", callback_data: "buy:500" }],
-      [{ text: "1000 ⭐ — 800 ₽", callback_data: "buy:1000" }],
-      [{ text: "⬅️ Меню", callback_data: "balance" }]
-    ]
-  });
-}
+async function createPayment(env, chatId, userId, packageKey) {
+  const pack = PACKAGES[packageKey];
 
-async function createPayment(env, chat, id, key) {
-  const pack = PACKAGES[key];
-
-  if (!pack) return;
-
-  const order = crypto.randomUUID();
-  const idem = crypto.randomUUID();
-  const callback = env.PUBLIC_URL.replace(/\/$/, "") +
-    "/banka/webhook";
-
-  await db(env).prepare(`
-    INSERT INTO payments
-    (order_id, user_id, stars, amount, status, idem)
-    VALUES (?, ?, ?, ?, 'creating', ?)
-  `).bind(order, id, pack.stars, pack.price, idem).run();
-
-  const response = await fetch(
-    "https://api.banka.bot/v1/payments",
-    {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${env.BANK_API_KEY}`,
-        "Content-Type": "application/json",
-        "Idempotency-Key": idem
-      },
-      body: JSON.stringify({
-        amount: pack.price,
-        currency: "RUB",
-        order_id: order,
-        description: `Покупка ${pack.stars} звёзд`,
-        payer: { user_id: String(id) },
-        callback_url: callback
-      })
-    }
-  );
-
-  const payment = await response.json();
-
-  if (!response.ok || !payment.payment_id || !payment.payment_url) {
-    console.error("BANKA error", response.status, payment);
-    await db(env).prepare(
-      "UPDATE payments SET status = 'error' WHERE order_id = ?"
-    ).bind(order).run();
-
-    return send(env, chat, "❌ Не удалось создать платёж. Попробуй позже.");
+  if (!pack) {
+    await sendText(env, chatId, "Неизвестный пакет.");
+    return;
   }
 
-  await db(env).prepare(`
-    UPDATE payments
-    SET payment_id = ?, status = ?, payment_url = ?
-    WHERE order_id = ?
+  if (
+    CONFIG.BANK_API_KEY.startsWith("ВСТАВЬ") ||
+    CONFIG.BANK_WEBHOOK_SECRET.startsWith("ВСТАВЬ")
+  ) {
+    await sendText(env, chatId, "Платёжная система не настроена.");
+    return;
+  }
+
+  const db = getDB(env);
+  const orderId = crypto.randomUUID();
+  const idempotencyKey = crypto.randomUUID();
+
+  await db.prepare(`
+    INSERT INTO payments
+    (order_id, user_id, stars, amount_rub, status, idempotency_key, created_at)
+    VALUES (?, ?, ?, ?, 'creating', ?, datetime('now'))
   `).bind(
-    payment.payment_id,
-    payment.status || "pending",
-    payment.payment_url,
-    order
+    orderId,
+    userId,
+    pack.stars,
+    pack.rub,
+    idempotencyKey
   ).run();
 
-  await send(
+  const callbackUrl = new URL(
+    "/banka/webhook",
+    CONFIG.PUBLIC_URL
+  ).toString();
+
+  let response;
+
+  try {
+    response = await fetch(`${BANKA_API}/v1/payments`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${CONFIG.BANK_API_KEY}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: JSON.stringify({
+        amount: pack.rub,
+        currency: "RUB",
+        description: `Покупка ${pack.stars} звёзд`,
+        order_id: orderId,
+        callback_url: callbackUrl,
+        payer: { user_id: String(userId) },
+      }),
+    });
+  } catch (error) {
+    console.error("BANKA request failed:", error);
+
+    await db.prepare(
+      "UPDATE payments SET status = 'error' WHERE order_id = ?"
+    ).bind(orderId).run();
+
+    await sendText(env, chatId,
+      "Не удалось связаться с платёжной системой."
+    );
+    return;
+  }
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok || !data.payment_id || !data.payment_url) {
+    console.error("BANKA payment error:", response.status, data);
+
+    await db.prepare(
+      "UPDATE payments SET status = 'error' WHERE order_id = ?"
+    ).bind(orderId).run();
+
+    await sendText(
+      env,
+      chatId,
+      `Не удалось создать платёж. Ошибка ${response.status}.`
+    );
+    return;
+  }
+
+  await db.prepare(`
+    UPDATE payments
+    SET payment_id = ?, payment_url = ?, status = ?
+    WHERE order_id = ?
+  `).bind(
+    data.payment_id,
+    data.payment_url,
+    data.status || "pending",
+    orderId
+  ).run();
+
+  await sendText(
     env,
-    chat,
-    `⭐ <b>ЗАКАЗ СОЗДАН</b>\n\nПакет: ${pack.stars} ⭐\nСтоимость: ${pack.price} ₽\n\nПосле подтверждения оплаты звёзды автоматически поступят на баланс.`,
+    chatId,
+    `⭐ <b>Заказ создан</b>\n\nПакет: <b>${pack.stars} ⭐</b>\nСтоимость: <b>${pack.rub} RUB</b>\n\nНажми кнопку ниже и оплати заказ.`,
     {
       inline_keyboard: [
-        [{ text: "💳 ОПЛАТИТЬ", url: payment.payment_url }],
-        [{ text: "⬅️ Меню", callback_data: "balance" }]
-      ]
+        [{ text: "💳 Перейти к оплате", url: data.payment_url }],
+        [{ text: "⬅️ В меню", callback_data: "balance" }],
+      ],
     }
   );
 }
 
-async function handleUpdate(env, update) {
-  if (update.message?.text) {
-    const msg = update.message;
-    const id = String(msg.from.id);
+async function handleTelegramUpdate(env, update) {
+  if (update.message?.from && update.message?.text) {
+    const message = update.message;
+    const chatId = message.chat.id;
+    const text = message.text.trim();
 
-    if (msg.text.startsWith("/start")) {
-      const ref = msg.text.split(" ")[1] || "";
-      const userId = await register(env, msg.from, ref);
-      return balance(env, msg.chat.id, userId);
+    if (text.startsWith("/start")) {
+      const payload = text.split(/\s+/)[1] || "";
+      const userId = await registerUser(env, message.from, payload);
+      await showMain(env, chatId, userId);
+      return;
     }
 
-    if (msg.text === "/balance") {
-      return balance(env, msg.chat.id, id);
+    if (text === "/balance") {
+      await showMain(env, chatId, String(message.from.id));
+      return;
     }
+
+    await sendText(env, chatId,
+      "Используй /start, чтобы открыть главное меню."
+    );
+    return;
   }
 
   if (update.callback_query) {
-    const q = update.callback_query;
-    const id = String(q.from.id);
-    const chat = q.message.chat.id;
+    const query = update.callback_query;
+    const chatId = query.message?.chat?.id;
+    const userId = String(query.from.id);
+    const data = query.data || "";
 
-    await tg(env, "answerCallbackQuery", {
-      callback_query_id: q.id
+    await telegram(env, "answerCallbackQuery", {
+      callback_query_id: query.id,
     });
 
-    switch (q.data) {
-      case "balance":
-        return balance(env, chat, id);
-      case "daily":
-        return daily(env, chat, id);
-      case "refs":
-        return referrals(env, chat, id);
-      case "buy":
-        return buyMenu(env, chat);
-      default:
-        if (q.data.startsWith("buy:")) {
-          return createPayment(env, chat, id, q.data.split(":")[1]);
+    if (data === "daily") {
+      await handleDaily(env, chatId, userId);
+    } else if (data === "balance") {
+      await showMain(env, chatId, userId);
+    } else if (data === "buy_menu") {
+      await sendText(env, chatId,
+        "⭐ <b>Выбери пакет звёзд:</b>",
+        {
+          inline_keyboard: [
+            [{ text: "100 ⭐ — 100 ₽", callback_data: "buy:100" }],
+            [{ text: "500 ⭐ — 450 ₽", callback_data: "buy:500" }],
+            [{ text: "1000 ⭐ — 800 ₽", callback_data: "buy:1000" }],
+            [{ text: "⬅️ В меню", callback_data: "balance" }],
+          ],
         }
+      );
+    } else if (data.startsWith("buy:")) {
+      await createPayment(env, chatId, userId, data.slice(4));
+    } else if (data === "referrals") {
+      await showReferrals(env, chatId, userId);
     }
   }
 }
 
-async function verifySignature(secret, raw, signature) {
+async function hmacHex(secret, message) {
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -283,100 +382,135 @@ async function verifySignature(secret, raw, signature) {
     ["sign"]
   );
 
-  const signed = await crypto.subtle.sign(
+  const signature = await crypto.subtle.sign(
     "HMAC",
     key,
-    new TextEncoder().encode(raw)
+    new TextEncoder().encode(message)
   );
 
-  const expected = [...new Uint8Array(signed)]
-    .map(x => x.toString(16).padStart(2, "0"))
+  return [...new Uint8Array(signature)]
+    .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
 
-  if (!signature || signature.length !== expected.length) return false;
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
+    return false;
+  }
 
   let diff = 0;
-  for (let i = 0; i < expected.length; i++) {
-    diff |= expected.charCodeAt(i) ^ signature.toLowerCase().charCodeAt(i);
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
 
   return diff === 0;
 }
 
-async function webhook(request, env) {
-  const raw = await request.text();
-  const signature = request.headers.get("X-Webhook-Signature");
+async function handleBankaWebhook(request, env) {
+  const rawBody = await request.text();
+  const signature =
+    request.headers.get("X-Webhook-Signature") || "";
 
-  if (!await verifySignature(env.BANK_WEBHOOK_SECRET, raw, signature)) {
+  const expected = await hmacHex(
+    CONFIG.BANK_WEBHOOK_SECRET,
+    rawBody
+  );
+
+  if (!safeEqual(signature.toLowerCase(), expected)) {
     return new Response("Invalid signature", { status: 400 });
   }
 
   let event;
+
   try {
-    event = JSON.parse(raw);
+    event = JSON.parse(rawBody);
   } catch {
     return new Response("Invalid JSON", { status: 400 });
   }
 
   const payment = event.payment;
 
-  if (event.event_type !== "payment.paid" ||
-      payment?.status !== "paid" ||
-      !payment.payment_id) {
-    return new Response("OK");
+  if (!payment?.payment_id) {
+    return new Response("Missing payment_id", { status: 400 });
   }
 
-  const database = db(env);
+  const db = getDB(env);
 
-  // Транзакция: один платёж может зачислить звёзды только один раз.
-  await database.batch([
-    database.prepare(`
-      UPDATE payments
-      SET status = 'paid'
-      WHERE payment_id = ? AND status IN ('pending', 'creating')
-    `).bind(payment.payment_id),
+  if (event.event_id) {
+    await db.prepare(`
+      INSERT OR IGNORE INTO webhook_events
+      (event_id, event_type, received_at)
+      VALUES (?, ?, datetime('now'))
+    `).bind(
+      String(event.event_id),
+      String(event.event_type || "unknown")
+    ).run();
+  }
 
-    database.prepare(`
-      INSERT OR IGNORE INTO transactions
-      (user_id, amount, type, reference, description)
-      SELECT user_id, stars, 'purchase', payment_id,
-             'Покупка через BANKA BOT'
-      FROM payments
-      WHERE payment_id = ? AND status = 'paid'
-    `).bind(payment.payment_id),
+  if (event.event_type === "payment.paid" && payment.status === "paid") {
+    await db.batch([
+      db.prepare(`
+        INSERT OR IGNORE INTO transactions
+        (user_id, amount, type, reference, description, created_at)
+        SELECT user_id, stars, 'purchase', payment_id,
+        'Покупка звёзд через BANKA BOT', datetime('now')
+        FROM payments
+        WHERE payment_id = ?
+        AND status IN ('pending', 'creating')
+      `).bind(payment.payment_id),
 
-    database.prepare(`
-      UPDATE users
-      SET balance = balance + (
-        SELECT amount FROM transactions
-        WHERE reference = ? AND type = 'purchase'
-      )
-      WHERE id = (
-        SELECT user_id FROM transactions
-        WHERE reference = ? AND type = 'purchase'
-      )
-      AND changes() = 1
-    `).bind(payment.payment_id, payment.payment_id)
-  ]);
+      db.prepare(`
+        UPDATE users
+        SET balance = balance + (
+          SELECT stars FROM payments
+          WHERE payment_id = ?
+          AND status IN ('pending', 'creating')
+        )
+        WHERE id = (
+          SELECT user_id FROM payments
+          WHERE payment_id = ?
+          AND status IN ('pending', 'creating')
+        )
+      `).bind(payment.payment_id, payment.payment_id),
 
-  const row = await database.prepare(`
-    SELECT user_id, amount FROM transactions
-    WHERE reference = ? AND type = 'purchase'
-  `).bind(payment.payment_id).first();
+      db.prepare(`
+        UPDATE payments
+        SET status = 'paid', paid_at = datetime('now')
+        WHERE payment_id = ?
+        AND status IN ('pending', 'creating')
+      `).bind(payment.payment_id),
+    ]);
 
-  if (row) {
-    try {
-      await send(
-        env,
-        row.user_id,
-        `✅ Оплата подтверждена!\n\nЗачислено: <b>+${row.amount} ⭐</b>`
-      );
-    } catch (e) {
-      console.error("Notification error", e);
+    const paid = await db.prepare(`
+      SELECT p.user_id, p.stars
+      FROM payments p
+      JOIN users u ON u.id = p.user_id
+      WHERE p.payment_id = ? AND p.status = 'paid'
+    `).bind(payment.payment_id).first();
+
+    if (paid) {
+      try {
+        await sendText(
+          env,
+          paid.user_id,
+          `✅ Оплата подтверждена!\n\nНа твой баланс зачислено <b>${paid.stars} ⭐</b>.`
+        );
+      } catch (error) {
+        console.error("Could not notify user:", error);
+      }
     }
+  } else if (payment.status && payment.status !== "paid") {
+    await db.prepare(`
+      UPDATE payments SET status = ?
+      WHERE payment_id = ?
+      AND status IN ('pending', 'creating')
+    `).bind(
+      String(payment.status),
+      payment.payment_id
+    ).run();
   }
 
-  return new Response("OK");
+  return new Response("OK", { status: 200 });
 }
 
 export default {
@@ -384,26 +518,24 @@ export default {
     const url = new URL(request.url);
 
     try {
-      if (url.pathname === "/health") {
-        return Response.json({ ok: true });
+      if (request.method === "GET" && url.pathname === "/health") {
+        return json({ ok: true, service: "tgstars-worker" });
       }
 
       if (request.method === "POST" && url.pathname === "/telegram") {
         const update = await request.json();
-        await handleUpdate(env, update);
+        await handleTelegramUpdate(env, update);
         return new Response("OK");
       }
 
-      if (request.method === "POST" &&
-          url.pathname === "/banka/webhook") {
-        return webhook(request, env);
+      if (request.method === "POST" && url.pathname === "/banka/webhook") {
+        return await handleBankaWebhook(request, env);
       }
 
       return new Response("Not found", { status: 404 });
-
     } catch (error) {
-      console.error(error);
-      return new Response("Internal error", { status: 500 });
+      console.error("Worker error:", error);
+      return json({ ok: false, error: "Internal server error" }, 500);
     }
-  }
+  },
 };
