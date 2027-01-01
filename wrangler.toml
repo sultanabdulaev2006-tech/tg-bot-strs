@@ -1,6 +1,9 @@
-name = "tgstars-bot"
+
+name = "tg-bot-strs"
 main = "src/index.js"
-compatibility_date = "2026-12-31"
+compatibility_date = "2027-01-01"
+workers_dev = true
+preview_urls = true
 
 [[d1_databases]]
 binding = "DB"
