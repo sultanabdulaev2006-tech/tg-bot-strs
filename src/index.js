@@ -1,3 +1,4 @@
+import welcomePhoto from "../IMG_20270101_235819_548.jpg";
 import {
   ADMIN_ID,
   BANK_API_BASE,
@@ -15,9 +16,18 @@ const DAILY_BONUS_STARS = 2;
 const DAILY_BONUS_MS = 24 * 60 * 60 * 1000;
 const REFERRAL_BONUS_STARS = 12;
 
+const WELCOME_CAPTION =
+  "🌟 Добро пожаловать!\n\nЗдесь можно приобрести Премиум и Telegram звезды без верификации KYC и дешевле чем в приложении.";
+
 const PACKAGES = Object.fromEntries(
   STAR_COUNTS.map((stars) => [stars, { stars, rub: Math.round(stars * PRICE_PER_STAR) }])
 );
+
+const PREMIUM_PLANS = {
+  3: { months: 3, rub: 1290 },
+  6: { months: 6, rub: 1790 },
+  12: { months: 12, rub: 2990 },
+};
 
 const METHODS = {
   card: "Карта",
@@ -29,10 +39,14 @@ const MAIN_MENU = {
   inline_keyboard: [
     [
       { text: "⭐ Купить звёзды", callback_data: "menu_buy" },
-      { text: "💸 Продать звёзды", callback_data: "menu_sell" },
+      { text: "👑 Купить премиум", callback_data: "menu_premium" },
     ],
     [
-      { text: "🎁 Бонус +2 ★", callback_data: "claim_bonus" },
+      { text: "⭐️ Продать звёзды", callback_data: "menu_sell" },
+      { text: "🌟 Вывести", callback_data: "menu_withdraw" },
+    ],
+    [
+      { text: "🎁 Бонус +2 🌟", callback_data: "claim_bonus" },
       { text: "📤 Отправить", callback_data: "menu_send" },
     ],
     [
@@ -50,7 +64,7 @@ function buildPackageKeyboard(prefix) {
     for (let j = i; j < i + 2 && j < STAR_COUNTS.length; j++) {
       const pkg = PACKAGES[STAR_COUNTS[j]];
       row.push({
-        text: `${pkg.stars} ★ — ${pkg.rub} ₽`,
+        text: `${pkg.stars} 🌟 — ${pkg.rub} ₽`,
         callback_data: `${prefix}_${pkg.stars}`,
       });
     }
@@ -151,7 +165,7 @@ async function pushTx(db, tgId, delta, details) {
   await kvSet(db, key, list.slice(0, 50));
 }
 
-async function createBankPayment({ orderId, amountRub, method, stars, tgId }) {
+async function createBankPayment({ orderId, amountRub, method, description, metadata }) {
   if (!BANK_API_KEY || BANK_API_KEY.startsWith("ВСТАВЬ_")) {
     return { ok: false, error: "Не задан BANK_API_KEY" };
   }
@@ -167,8 +181,8 @@ async function createBankPayment({ orderId, amountRub, method, stars, tgId }) {
       currency: "RUB",
       order_id: orderId,
       method,
-      description: `Покупка ${stars} звёзд`,
-      metadata: { order_id: orderId, tg_id: tgId, stars, method },
+      description,
+      metadata: { order_id: orderId, ...metadata },
     }),
   });
 
@@ -199,6 +213,14 @@ async function createBankPayment({ orderId, amountRub, method, stars, tgId }) {
     payUrl,
     paymentId: data.id || data.payment_id || data.data?.id || "",
   };
+}
+
+async function sendWelcome(chatId, balance) {
+  const text = `${WELCOME_CAPTION}\n\nБаланс: <b>${balance} 🌟</b>`;
+  const res = await tgSendWelcomePhoto(chatId, text, MAIN_MENU);
+  const data = await res.json().catch(() => null);
+  if (data?.ok) return;
+  return tgSend(chatId, text, MAIN_MENU);
 }
 
 async function handleUpdate(update, env) {
@@ -239,12 +261,12 @@ async function handleMessage(msg, db) {
         await pushTx(db, refId, REFERRAL_BONUS_STARS, `Реферал ${tgId}`);
         await tgSend(
           refId,
-          `👥 По вашей ссылке зарегистрировался пользователь <code>${tgId}</code>! Начислено <b>+${REFERRAL_BONUS_STARS} ★</b>.`
+          `👥 По вашей ссылке зарегистрировался пользователь <code>${tgId}</code>! Начислено <b>+${REFERRAL_BONUS_STARS} 🌟</b>.`
         );
       }
     }
 
-    return tgSend(chatId, `✨ <b>STARS VAULT</b>\nБаланс: <b>${user.balance} ★</b>`, MAIN_MENU);
+    return sendWelcome(chatId, user.balance);
   }
 
   if (isAdmin(tgId)) {
@@ -291,7 +313,7 @@ async function handleMessage(msg, db) {
       const u = await getUser(db, targetId);
       u.balance = bal;
       await kvSet(db, `user:${targetId}`, u);
-      return tgSend(chatId, `✅ Баланс <code>${targetId}</code> = <b>${u.balance} ★</b>`);
+      return tgSend(chatId, `✅ Баланс <code>${targetId}</code> = <b>${u.balance} 🌟</b>`);
     }
 
     if (text.startsWith("/confirm ")) {
@@ -309,7 +331,7 @@ async function handleMessage(msg, db) {
       return tgSend(chatId, "Формат: <code>/send ID_ПОЛУЧАТЕЛЯ 100</code>", MAIN_MENU);
     }
     if (user.balance < stars) {
-      return tgSend(chatId, `Недостаточно звёзд. Баланс: <b>${user.balance} ★</b>.`, MAIN_MENU);
+      return tgSend(chatId, `Недостаточно звёзд. Баланс: <b>${user.balance} 🌟</b>.`, MAIN_MENU);
     }
     const target = await getUser(db, targetId);
     user.balance -= stars;
@@ -318,8 +340,8 @@ async function handleMessage(msg, db) {
     await kvSet(db, `user:${targetId}`, target);
     await pushTx(db, tgId, -stars, `Перевод ${targetId}`);
     await pushTx(db, targetId, stars, `Перевод от ${tgId}`);
-    await tgSend(chatId, `✅ Отправлено <b>${stars} ★</b> пользователю <code>${targetId}</code>.`, MAIN_MENU);
-    await tgSend(targetId, `🎁 Вам поступило <b>${stars} ★</b> от <code>${tgId}</code>.`);
+    await tgSend(chatId, `✅ Отправлено <b>${stars} 🌟</b> пользователю <code>${targetId}</code>.`, MAIN_MENU);
+    await tgSend(targetId, `🎁 Вам поступило <b>${stars} 🌟</b> от <code>${tgId}</code>.`);
     return;
   }
 
@@ -338,7 +360,7 @@ async function handleCallback(cq, db) {
   await tgAnswer(cq.id);
 
   if (data === "back_main") {
-    return tgEdit(chatId, messageId, `✨ <b>STARS VAULT</b>\nБаланс: <b>${user.balance} ★</b>`, MAIN_MENU);
+    return sendWelcome(chatId, user.balance);
   }
 
   if (data === "claim_bonus") {
@@ -346,9 +368,8 @@ async function handleCallback(cq, db) {
     const leftMs = (user.last_bonus_at || 0) + DAILY_BONUS_MS - now;
     if (leftMs > 0) {
       const hours = Math.ceil(leftMs / (60 * 60 * 1000));
-      return tgEdit(
+      return tgSend(
         chatId,
-        messageId,
         `⏳ Ежедневный бонус уже получен. Следующий через ~<b>${hours} ч</b>.`,
         { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
       );
@@ -359,21 +380,18 @@ async function handleCallback(cq, db) {
     await kvSet(db, `user:${tgId}`, user);
     await pushTx(db, tgId, DAILY_BONUS_STARS, "Ежедневный бонус");
 
-    return tgEdit(
+    return tgSend(
       chatId,
-      messageId,
-      `🎁 Вы получили <b>+${DAILY_BONUS_STARS} ★</b>!\nБаланс: <b>${user.balance} ★</b>`,
+      `🎁 Вы получили <b>+${DAILY_BONUS_STARS} 🌟</b>!\nБаланс: <b>${user.balance} 🌟</b>`,
       { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
     );
   }
 
   if (data === "menu_buy") {
-    return tgEdit(
-      chatId,
-      messageId,
-      "⭐ <b>Выберите пакет для покупки</b> (100 ★ = 108 ₽):",
-      buildPackageKeyboard("buy")
-    );
+    const kb = buildPackageKeyboard("buy");
+    const text = "⭐ <b>Выберите пакет для покупки</b> (100 🌟 = 108 ₽):";
+    if (cq.message.photo) return tgSend(chatId, text, kb);
+    return tgEdit(chatId, messageId, text, kb);
   }
 
   if (data.startsWith("buy_")) {
@@ -392,10 +410,91 @@ async function handleCallback(cq, db) {
     );
   }
 
+  if (data === "menu_premium") {
+    const kb = {
+      inline_keyboard: [
+        [{ text: "👑 3 месяца — 1290 ₽", callback_data: "prem_3" }],
+        [{ text: "👑 6 месяцев — 1790 ₽", callback_data: "prem_6" }],
+        [{ text: "👑 12 месяцев — 2990 ₽", callback_data: "prem_12" }],
+        [{ text: "⬅️ Назад", callback_data: "back_main" }],
+      ],
+    };
+    const text = "👑 <b>Выберите срок Telegram Premium:</b>";
+    if (cq.message.photo) return tgSend(chatId, text, kb);
+    return tgEdit(chatId, messageId, text, kb);
+  }
+
+  if (data.startsWith("prem_")) {
+    const plan = PREMIUM_PLANS[Number(data.slice(5))];
+    if (!plan) return;
+    return tgEdit(
+      chatId,
+      messageId,
+      `👑 <b>Telegram Premium</b>\n\nСрок: <b>${plan.months} мес.</b>\nОплата: <b>${plan.rub} ₽</b>`,
+      {
+        inline_keyboard: [
+          [{ text: "💳 Карта", callback_data: `payprem_${plan.months}_card` }],
+          [{ text: "⚡ СБП", callback_data: `payprem_${plan.months}_sbp` }],
+          [{ text: "🪙 USDT", callback_data: `payprem_${plan.months}_usdt` }],
+          [{ text: "⬅️ Назад", callback_data: "menu_premium" }],
+        ],
+      }
+    );
+  }
+
+  if (data.startsWith("payprem_")) {
+    const [, monthsStr, method] = data.split("_");
+    const plan = PREMIUM_PLANS[Number(monthsStr)];
+    if (!plan || !METHODS[method]) return;
+
+    const orderId = `prem_${tgId}_${Date.now()}`;
+    const payment = await createBankPayment({
+      orderId,
+      amountRub: plan.rub,
+      method,
+      description: `Telegram Premium ${plan.months} мес.`,
+      metadata: { tg_id: tgId, months: plan.months, method, kind: "premium" },
+    });
+
+    await kvSet(db, `order:${orderId}`, {
+      id: orderId,
+      tg_id: tgId,
+      type: "premium",
+      months: plan.months,
+      rub: plan.rub,
+      method,
+      status: "pending",
+      payment_id: payment.ok ? payment.paymentId : "",
+      pay_url: payment.ok ? payment.payUrl : "",
+      created_at: new Date().toISOString(),
+    });
+
+    if (!payment.ok) {
+      return tgEdit(
+        chatId,
+        messageId,
+        `⏳ Заказ <code>${orderId}</code> создан, но не удалось получить ссылку от BANKA BOT (${esc(payment.error)}).`,
+        { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+      );
+    }
+
+    return tgEdit(
+      chatId,
+      messageId,
+      `👑 <b>Оплата Telegram Premium</b>\n\nНомер: <code>${orderId}</code>\nСрок: <b>${plan.months} мес.</b>\nСумма: <b>${plan.rub} ₽</b>\nСпособ: <b>${METHODS[method]}</b>`,
+      {
+        inline_keyboard: [
+          [{ text: `🔗 Перейти к оплате (${METHODS[method]})`, url: payment.payUrl }],
+          [{ text: "⬅️ В меню", callback_data: "back_main" }],
+        ],
+      }
+    );
+  }
+
   if (data.startsWith("methods_")) {
     const pkg = PACKAGES[Number(data.slice(8))];
     if (!pkg) return;
-    return tgEdit(chatId, messageId, `Способ оплаты для <b>${pkg.stars} ★</b> (${pkg.rub} ₽):`, {
+    return tgEdit(chatId, messageId, `Способ оплаты для <b>${pkg.stars} 🌟</b> (${pkg.rub} ₽):`, {
       inline_keyboard: [
         [{ text: "💳 Карта", callback_data: `pay_${pkg.stars}_card` }],
         [{ text: "⚡ СБП", callback_data: `pay_${pkg.stars}_sbp` }],
@@ -415,8 +514,8 @@ async function handleCallback(cq, db) {
       orderId,
       amountRub: pkg.rub,
       method,
-      stars: pkg.stars,
-      tgId,
+      description: `Покупка ${pkg.stars} звёзд`,
+      metadata: { tg_id: tgId, stars: pkg.stars, method, kind: "stars" },
     });
 
     await kvSet(db, `order:${orderId}`, {
@@ -444,7 +543,7 @@ async function handleCallback(cq, db) {
     return tgEdit(
       chatId,
       messageId,
-      `💳 <b>Оплата заказа</b>\n\nНомер: <code>${orderId}</code>\nПакет: <b>${pkg.stars} ★</b>\nСумма: <b>${pkg.rub} ₽</b>\nСпособ: <b>${METHODS[method]}</b>\n\nНажмите кнопку ниже, чтобы перейти на страницу оплаты. После оплаты звёзды зачислятся автоматически.`,
+      `💳 <b>Оплата заказа</b>\n\nНомер: <code>${orderId}</code>\nПакет: <b>${pkg.stars} 🌟</b>\nСумма: <b>${pkg.rub} ₽</b>\nСпособ: <b>${METHODS[method]}</b>\n\nНажмите кнопку ниже, чтобы перейти на страницу оплаты. После оплаты звёзды зачислятся автоматически.`,
       {
         inline_keyboard: [
           [{ text: `🔗 Перейти к оплате (${METHODS[method]})`, url: payment.payUrl }],
@@ -455,19 +554,17 @@ async function handleCallback(cq, db) {
   }
 
   if (data === "menu_sell") {
-    return tgEdit(
-      chatId,
-      messageId,
-      "💸 <b>Выберите пакет для продажи</b> (100 ★ = 108 ₽):",
-      buildPackageKeyboard("sell")
-    );
+    const kb = buildPackageKeyboard("sell");
+    const text = "⭐️ <b>Выберите пакет для продажи</b> (100 🌟 = 108 ₽):";
+    if (cq.message.photo) return tgSend(chatId, text, kb);
+    return tgEdit(chatId, messageId, text, kb);
   }
 
   if (data.startsWith("sell_")) {
     const pkg = PACKAGES[Number(data.slice(5))];
     if (!pkg) return;
     if (user.balance < pkg.stars) {
-      return tgEdit(chatId, messageId, `❌ Недостаточно звёзд. Баланс: <b>${user.balance} ★</b>.`, {
+      return tgEdit(chatId, messageId, `❌ Недостаточно звёзд. Баланс: <b>${user.balance} 🌟</b>.`, {
         inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_sell" }]],
       });
     }
@@ -491,36 +588,81 @@ async function handleCallback(cq, db) {
     });
   }
 
-  if (data === "menu_send") {
-    return tgEdit(chatId, messageId, "📤 Отправьте: <code>/send ID_ПОЛУЧАТЕЛЯ 100</code>", {
-      inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "back_main" }]],
+  if (data === "menu_withdraw") {
+    const kb = {
+      inline_keyboard: [
+        [{ text: "🌟 Вывести 100", callback_data: "wd_100" }],
+        [{ text: "🌟 Вывести 250", callback_data: "wd_250" }],
+        [{ text: "🌟 Вывести 500", callback_data: "wd_500" }],
+        [{ text: "⬅️ В меню", callback_data: "back_main" }],
+      ],
+    };
+    const text = `🌟 <b>Вывод звёзд</b>\nВаш баланс: <b>${user.balance} 🌟</b>\nВыберите сумму:`;
+    if (cq.message.photo) return tgSend(chatId, text, kb);
+    return tgEdit(chatId, messageId, text, kb);
+  }
+
+  if (data.startsWith("wd_")) {
+    const amount = Number(data.slice(3));
+    if (!Number.isInteger(amount) || amount <= 0) return;
+    if (user.balance < amount) {
+      return tgEdit(chatId, messageId, `❌ Недостаточно звёзд. Баланс: <b>${user.balance} 🌟</b>.`, {
+        inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_withdraw" }]],
+      });
+    }
+
+    const wdId = `wd_${tgId}_${Date.now()}`;
+    user.balance -= amount;
+    await kvSet(db, `user:${tgId}`, user);
+    await kvSet(db, `order:${wdId}`, {
+      id: wdId,
+      tg_id: tgId,
+      type: "withdraw",
+      stars: amount,
+      status: "pending",
+      created_at: new Date().toISOString(),
     });
+    await pushTx(db, tgId, -amount, `Вывод (${wdId})`);
+
+    return tgEdit(
+      chatId,
+      messageId,
+      `✅ Заявка на вывод <b>${amount} 🌟</b> создана.\nНомер: <code>${wdId}</code>`,
+      { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+    );
+  }
+
+  if (data === "menu_send") {
+    const kb = { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] };
+    const text = "📤 Отправьте: <code>/send ID_ПОЛУЧАТЕЛЯ 100</code>";
+    if (cq.message.photo) return tgSend(chatId, text, kb);
+    return tgEdit(chatId, messageId, text, kb);
   }
 
   if (data === "menu_profile") {
     const ref = BOT_USERNAME ? `\nРеф: https://t.me/${BOT_USERNAME}?start=${tgId}` : "";
-    return tgEdit(
-      chatId,
-      messageId,
-      `👤 ID: <code>${tgId}</code>\nБаланс: <b>${user.balance} ★</b>\nРефералов: <b>${user.referrals_count || 0}</b> (+${REFERRAL_BONUS_STARS} ★ за каждого)${ref}`,
-      { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "back_main" }]] }
-    );
+    const kb = { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] };
+    const text = `👤 ID: <code>${tgId}</code>\nБаланс: <b>${user.balance} 🌟</b>\nРефералов: <b>${user.referrals_count || 0}</b> (+${REFERRAL_BONUS_STARS} 🌟 за каждого)${ref}`;
+    if (cq.message.photo) return tgSend(chatId, text, kb);
+    return tgEdit(chatId, messageId, text, kb);
   }
 
   if (data === "menu_history") {
     const txs = (await kvGet(db, `tx:${tgId}`, [])).slice(0, 10);
     const lines = txs.length
-      ? txs.map((t) => `• ${t.delta > 0 ? "+" : ""}${t.delta} ★ — ${esc(t.details)}`).join("\n")
+      ? txs.map((t) => `• ${t.delta > 0 ? "+" : ""}${t.delta} 🌟 — ${esc(t.details)}`).join("\n")
       : "Пока пусто.";
-    return tgEdit(chatId, messageId, `📜 <b>История</b>\n\n${lines}`, {
-      inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "back_main" }]],
-    });
+    const kb = { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] };
+    const text = `📜 <b>История</b>\n\n${lines}`;
+    if (cq.message.photo) return tgSend(chatId, text, kb);
+    return tgEdit(chatId, messageId, text, kb);
   }
 
   if (data === "menu_support") {
-    return tgEdit(chatId, messageId, "🛟 Напишите сообщение следующим сообщением.", {
-      inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "back_main" }]],
-    });
+    const kb = { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] };
+    const text = "🛟 Напишите сообщение следующим сообщением.";
+    if (cq.message.photo) return tgSend(chatId, text, kb);
+    return tgEdit(chatId, messageId, text, kb);
   }
 }
 
@@ -553,12 +695,20 @@ async function creditOrder(db, orderId, source) {
   order.status = "paid";
   await kvSet(db, `order:${orderId}`, order);
 
+  if (order.type === "premium") {
+    await tgSend(
+      order.tg_id,
+      `👑 Оплата подтверждена! Telegram Premium на <b>${order.months} мес.</b> оформлен (${source}).`
+    );
+    return `Подтверждён ${orderId}`;
+  }
+
   const u = await getUser(db, order.tg_id);
   u.balance += order.stars;
   await kvSet(db, `user:${order.tg_id}`, u);
-  await pushTx(db, order.tg_id, order.stars, `Покупка ${order.stars} ★ (${source})`);
+  await pushTx(db, order.tg_id, order.stars, `Покупка ${order.stars} 🌟 (${source})`);
 
-  await tgSend(order.tg_id, `✅ Оплата подтверждена! На баланс начислено <b>${order.stars} ★</b>.`);
+  await tgSend(order.tg_id, `✅ Оплата подтверждена! На баланс начислено <b>${order.stars} 🌟</b>.`);
   return `Подтверждён ${orderId}`;
 }
 
@@ -588,6 +738,21 @@ const tgSend = (chatId, text, replyMarkup = null) =>
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     }),
   });
+
+function tgSendWelcomePhoto(chatId, caption, replyMarkup = null) {
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("photo", new Blob([welcomePhoto], { type: "image/jpeg" }), "IMG_20270101_235819_548.jpg");
+  form.append("caption", caption);
+  form.append("parse_mode", "HTML");
+  if (replyMarkup) {
+    form.append("reply_markup", JSON.stringify(replyMarkup));
+  }
+  return fetch(`${TELEGRAM_API_BASE}/bot${BOT_TOKEN}/sendPhoto`, {
+    method: "POST",
+    body: form,
+  });
+}
 
 const tgEdit = (chatId, messageId, text, replyMarkup = null) =>
   fetch(`${TELEGRAM_API_BASE}/bot${BOT_TOKEN}/editMessageText`, {
