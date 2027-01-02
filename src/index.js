@@ -42,7 +42,7 @@ const PREMIUM_PLANS = {
 const METHODS = {
   card: "Карта",
   sbp: "СБП",
-  usdt: "USDT",
+  usdt: "$",
 };
 
 const MAIN_MENU = {
@@ -67,9 +67,21 @@ const MAIN_MENU = {
   ],
 };
 
+function navKeyboard(backCallback = "back_main", extraRows = []) {
+  return {
+    inline_keyboard: [
+      ...extraRows,
+      [
+        { text: "⬅️ Назад", callback_data: backCallback },
+        { text: "🏠 Меню", callback_data: "back_main" },
+      ],
+    ],
+  };
+}
+
 function fmtPrice(rub) {
-  const usdt = (rub / USDT_RATE).toFixed(2);
-  return `${rub} ₽ (${usdt} USDT)`;
+  const usd = (rub / USDT_RATE).toFixed(2);
+  return `${rub} ₽ (${usd}$)`;
 }
 
 function buildPriceKeyboard(prefix, packagesMap) {
@@ -85,7 +97,7 @@ function buildPriceKeyboard(prefix, packagesMap) {
     }
     rows.push(row);
   }
-  rows.push([{ text: "⬅️ Назад", callback_data: "back_main" }]);
+  rows.push([{ text: "🏠 Меню", callback_data: "back_main" }]);
   return { inline_keyboard: rows };
 }
 
@@ -102,7 +114,7 @@ function buildWithdrawKeyboard() {
     }
     rows.push(row);
   }
-  rows.push([{ text: "⬅️ Назад", callback_data: "back_main" }]);
+  rows.push([{ text: "🏠 Меню", callback_data: "back_main" }]);
   return { inline_keyboard: rows };
 }
 
@@ -175,7 +187,6 @@ async function kvDel(db, k) {
 async function cleanupExpiredRecords(db) {
   const cutoffIso = new Date(Date.now() - TX_TTL_MS).toISOString();
 
-  // Удаляем просроченные ключи транзакций и заказов из D1
   await db
     .prepare(
       `DELETE FROM kv_store
@@ -185,7 +196,6 @@ async function cleanupExpiredRecords(db) {
     .bind(cutoffIso)
     .run();
 
-  // Дополнительно фильтруем элементы внутри tx:* по timestamp
   const rows = await db.prepare("SELECT k, v FROM kv_store WHERE k LIKE 'tx:%'").all();
   const now = Date.now();
   for (const r of rows.results || []) {
@@ -308,12 +318,50 @@ async function createBankPayment({ orderId, amountRub, method, description, meta
   };
 }
 
+function welcomeText(balance) {
+  return `${WELCOME_CAPTION}\n\nБаланс: <b>${balance} 🌟</b>`;
+}
+
 async function sendWelcome(chatId, balance) {
-  const text = `${WELCOME_CAPTION}\n\nБаланс: <b>${balance} 🌟</b>`;
+  const text = welcomeText(balance);
   const res = await tgSendWelcomePhoto(chatId, text, MAIN_MENU);
   const data = await res.json().catch(() => null);
   if (data?.ok) return;
   return tgSend(chatId, text, MAIN_MENU);
+}
+
+async function renderView(msg, text, replyMarkup, balance = 0) {
+  const chatId = msg.chat.id;
+  const messageId = msg.message_id;
+
+  if (msg.photo) {
+    const res = await tgEditCaption(chatId, messageId, text, replyMarkup);
+    const data = await res.json().catch(() => null);
+    if (data?.ok) return;
+    return tgSend(chatId, text, replyMarkup);
+  }
+
+  const res = await tgEdit(chatId, messageId, text, replyMarkup);
+  const data = await res.json().catch(() => null);
+  if (data?.ok) return;
+  return sendWelcome(chatId, balance);
+}
+
+async function renderWelcomeInPlace(msg, balance) {
+  const chatId = msg.chat.id;
+  const messageId = msg.message_id;
+  const text = welcomeText(balance);
+
+  if (msg.photo) {
+    const res = await tgEditCaption(chatId, messageId, text, MAIN_MENU);
+    const data = await res.json().catch(() => null);
+    if (data?.ok) return;
+  }
+
+  const res = await tgEdit(chatId, messageId, text, MAIN_MENU);
+  const data = await res.json().catch(() => null);
+  if (data?.ok) return;
+  return sendWelcome(chatId, balance);
 }
 
 async function handleUpdate(update, env) {
@@ -440,14 +488,13 @@ async function handleMessage(msg, db) {
     return;
   }
 
-  // Обработка состояний ожидания ввода
   const state = await kvGet(db, `state:${tgId}`, null);
   if (state && !text.startsWith("/")) {
     const handle = normalizeUsername(text);
 
     if (state.step === "withdraw_recipient") {
       if (!handle) {
-        return tgSend(chatId, "❌ Укажите корректный юзернейм получателя (например, <code>@username</code> или <code>username</code>).");
+        return tgSend(chatId, "❌ Укажите корректный юзернейм получателя.");
       }
       const amount = Number(state.stars);
       if (user.balance < amount) {
@@ -474,13 +521,13 @@ async function handleMessage(msg, db) {
       return tgSend(
         chatId,
         `⏳ Вывод <b>${amount} 🌟</b> на <b>@${handle}</b> обрабатывается.\nНомер заявки: <code>${wdId}</code>\nСтатус: <b>обрабатывается</b>`,
-        { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+        navKeyboard("menu_withdraw")
       );
     }
 
     if (state.step === "premium_recipient") {
       if (!handle) {
-        return tgSend(chatId, "❌ Укажите корректный юзернейм получателя (например, <code>@username</code> или <code>username</code>).");
+        return tgSend(chatId, "❌ Укажите корректный юзернейм получателя.");
       }
       const plan = PREMIUM_PLANS[state.months];
       if (!plan) {
@@ -495,20 +542,17 @@ async function handleMessage(msg, db) {
       return tgSend(
         chatId,
         `👑 <b>Telegram Premium (${plan.months} мес.)</b>\nПолучатель: <b>@${handle}</b>\nЦена: <b>${fmtPrice(plan.rub)}</b>\n\nВыберите способ оплаты:`,
-        {
-          inline_keyboard: [
-            [{ text: "💳 Карта", callback_data: `payprem_${plan.months}_card` }],
-            [{ text: "⚡ СБП", callback_data: `payprem_${plan.months}_sbp` }],
-            [{ text: "🪙 USDT", callback_data: `payprem_${plan.months}_usdt` }],
-            [{ text: "⬅️ Назад", callback_data: "menu_premium" }],
-          ],
-        }
+        navKeyboard(`prem_${plan.months}`, [
+          [{ text: "💳 Карта", callback_data: `payprem_${plan.months}_card` }],
+          [{ text: "⚡ СБП", callback_data: `payprem_${plan.months}_sbp` }],
+          [{ text: "💵 $", callback_data: `payprem_${plan.months}_usdt` }],
+        ])
       );
     }
 
     if (state.step === "buy_recipient") {
       if (!handle) {
-        return tgSend(chatId, "❌ Укажите корректный юзернейм (например, <code>@username</code> или <code>username</code>).");
+        return tgSend(chatId, "❌ Укажите корректный юзернейм.");
       }
       const pkg = BUY_PACKAGES[state.stars];
       if (!pkg) {
@@ -523,27 +567,22 @@ async function handleMessage(msg, db) {
       return tgSend(
         chatId,
         `⭐ <b>Покупка ${pkg.stars} 🌟</b>\nАккаунт: <b>@${handle}</b>\nЦена: <b>${fmtPrice(pkg.rub)}</b>\n\nВыберите способ оплаты:`,
-        {
-          inline_keyboard: [
-            [{ text: "💳 Карта", callback_data: `pay_${pkg.stars}_card` }],
-            [{ text: "⚡ СБП", callback_data: `pay_${pkg.stars}_sbp` }],
-            [{ text: "🪙 USDT", callback_data: `pay_${pkg.stars}_usdt` }],
-            [{ text: "⬅️ Назад", callback_data: `buy_${pkg.stars}` }],
-          ],
-        }
+        navKeyboard(`buy_${pkg.stars}`, [
+          [{ text: "💳 Карта", callback_data: `pay_${pkg.stars}_card` }],
+          [{ text: "⚡ СБП", callback_data: `pay_${pkg.stars}_sbp` }],
+          [{ text: "💵 $", callback_data: `pay_${pkg.stars}_usdt` }],
+        ])
       );
     }
   }
 
-  // Тихий режим для ЛС администратора: записываем в БД, но не дублируем лишние уведомления в ЛС
   const ticketId = `ticket:${Date.now()}_${tgId}`;
   await kvSet(db, ticketId, { tg_id: tgId, username, text, at: new Date().toISOString() });
   await tgSend(chatId, "✅ Сообщение отправлено в поддержку.", MAIN_MENU);
 }
 
 async function handleCallback(cq, db) {
-  const chatId = cq.message.chat.id;
-  const messageId = cq.message.message_id;
+  const msg = cq.message;
   const tgId = cq.from.id;
   const username = cq.from.username || "";
   const data = cq.data || "";
@@ -552,7 +591,7 @@ async function handleCallback(cq, db) {
 
   if (data === "back_main") {
     await kvDel(db, `state:${tgId}`);
-    return sendWelcome(chatId, user.balance);
+    return renderWelcomeInPlace(msg, user.balance);
   }
 
   if (data === "claim_bonus") {
@@ -560,10 +599,11 @@ async function handleCallback(cq, db) {
     const leftMs = (user.last_bonus_at || 0) + DAILY_BONUS_MS - now;
     if (leftMs > 0) {
       const hours = Math.ceil(leftMs / (60 * 60 * 1000));
-      return tgSend(
-        chatId,
+      return renderView(
+        msg,
         `⏳ Ежедневный бонус уже получен. Следующий через ~<b>${hours} ч</b>.`,
-        { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+        navKeyboard("back_main"),
+        user.balance
       );
     }
 
@@ -572,30 +612,33 @@ async function handleCallback(cq, db) {
     await kvSet(db, `user:${tgId}`, user);
     await pushTx(db, tgId, DAILY_BONUS_STARS, "Ежедневный бонус");
 
-    return tgSend(
-      chatId,
+    return renderView(
+      msg,
       `🎁 Вы получили <b>+${DAILY_BONUS_STARS} 🌟</b>!\nБаланс: <b>${user.balance} 🌟</b>`,
-      { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+      navKeyboard("back_main"),
+      user.balance
     );
   }
 
   if (data === "menu_buy") {
     await kvDel(db, `state:${tgId}`);
-    const kb = buildPriceKeyboard("buy", BUY_PACKAGES);
-    const text = `⭐ <b>Выберите пакет для покупки</b> (100 🌟 = ${fmtPrice(BUY_PACKAGES[100].rub)}):`;
-    if (cq.message.photo) return tgSend(chatId, text, kb);
-    return tgEdit(chatId, messageId, text, kb);
+    return renderView(
+      msg,
+      "⭐ <b>Выберите пакет для покупки</b>",
+      buildPriceKeyboard("buy", BUY_PACKAGES),
+      user.balance
+    );
   }
 
   if (data.startsWith("buy_")) {
     const pkg = BUY_PACKAGES[Number(data.slice(4))];
     if (!pkg) return;
     await kvSet(db, `state:${tgId}`, { step: "buy_recipient", stars: pkg.stars });
-    return tgEdit(
-      chatId,
-      messageId,
-      `🧾 <b>Информация о покупке</b>\n\nПакет: <b>${pkg.stars} 🌟</b>\nЦена: <b>${fmtPrice(pkg.rub)}</b>\n\nВведите юзернейм пользователя (с <code>@</code> или без):`,
-      { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_buy" }]] }
+    return renderView(
+      msg,
+      `🧾 <b>Информация о покупке</b>\n\nПакет: <b>${pkg.stars} 🌟</b>\nЦена: <b>${fmtPrice(pkg.rub)}</b>\n\nВведите юзернейм пользователя:`,
+      navKeyboard("menu_buy"),
+      user.balance
     );
   }
 
@@ -606,23 +649,21 @@ async function handleCallback(cq, db) {
         [{ text: `👑 3 месяца — ${fmtPrice(PREMIUM_PLANS[3].rub)}`, callback_data: "prem_3" }],
         [{ text: `👑 6 месяцев — ${fmtPrice(PREMIUM_PLANS[6].rub)}`, callback_data: "prem_6" }],
         [{ text: `👑 12 месяцев — ${fmtPrice(PREMIUM_PLANS[12].rub)}`, callback_data: "prem_12" }],
-        [{ text: "⬅️ Назад", callback_data: "back_main" }],
+        [{ text: "🏠 Меню", callback_data: "back_main" }],
       ],
     };
-    const text = "👑 <b>Выберите срок Telegram Premium:</b>";
-    if (cq.message.photo) return tgSend(chatId, text, kb);
-    return tgEdit(chatId, messageId, text, kb);
+    return renderView(msg, "👑 <b>Выберите срок Telegram Premium:</b>", kb, user.balance);
   }
 
   if (data.startsWith("prem_")) {
     const plan = PREMIUM_PLANS[Number(data.slice(5))];
     if (!plan) return;
     await kvSet(db, `state:${tgId}`, { step: "premium_recipient", months: plan.months });
-    return tgEdit(
-      chatId,
-      messageId,
-      `👑 <b>Telegram Premium</b>\n\nСрок: <b>${plan.months} мес.</b>\nЦена: <b>${fmtPrice(plan.rub)}</b>\n\nВведите юзернейм получателя (с <code>@</code> или без):`,
-      { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_premium" }]] }
+    return renderView(
+      msg,
+      `👑 <b>Telegram Premium</b>\n\nСрок: <b>${plan.months} мес.</b>\nЦена: <b>${fmtPrice(plan.rub)}</b>\n\nВведите юзернейм получателя:`,
+      navKeyboard("menu_premium"),
+      user.balance
     );
   }
 
@@ -634,9 +675,12 @@ async function handleCallback(cq, db) {
     const st = await kvGet(db, `state:${tgId}`, null);
     const recipient = st?.recipient_username || (username ? `@${username}` : "");
     if (!recipient) {
-      return tgSend(chatId, "❌ Сначала укажите юзернейм получателя.", {
-        inline_keyboard: [[{ text: "⬅️ Назад", callback_data: `prem_${plan.months}` }]],
-      });
+      return renderView(
+        msg,
+        "❌ Сначала укажите юзернейм получателя.",
+        navKeyboard(`prem_${plan.months}`),
+        user.balance
+      );
     }
 
     const orderId = `prem_${tgId}_${Date.now()}`;
@@ -664,24 +708,21 @@ async function handleCallback(cq, db) {
     await kvDel(db, `state:${tgId}`);
 
     if (!payment.ok) {
-      return tgEdit(
-        chatId,
-        messageId,
+      return renderView(
+        msg,
         `⏳ Заказ <code>${orderId}</code> создан, но не удалось получить ссылку от BANKA BOT (${esc(payment.error)}).`,
-        { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+        navKeyboard("menu_premium"),
+        user.balance
       );
     }
 
-    return tgEdit(
-      chatId,
-      messageId,
+    return renderView(
+      msg,
       `👑 <b>Оплата Telegram Premium</b>\n\nНомер: <code>${orderId}</code>\nПолучатель: <b>${esc(recipient)}</b>\nСрок: <b>${plan.months} мес.</b>\nСумма: <b>${fmtPrice(plan.rub)}</b>\nСпособ: <b>${METHODS[method]}</b>`,
-      {
-        inline_keyboard: [
-          [{ text: `🔗 Перейти к оплате (${METHODS[method]})`, url: payment.payUrl }],
-          [{ text: "⬅️ В меню", callback_data: "back_main" }],
-        ],
-      }
+      navKeyboard("menu_premium", [
+        [{ text: `🔗 Перейти к оплате (${METHODS[method]})`, url: payment.payUrl }],
+      ]),
+      user.balance
     );
   }
 
@@ -718,33 +759,32 @@ async function handleCallback(cq, db) {
     await kvDel(db, `state:${tgId}`);
 
     if (!payment.ok) {
-      return tgEdit(
-        chatId,
-        messageId,
+      return renderView(
+        msg,
         `⏳ Заказ <code>${orderId}</code> создан, но не удалось получить ссылку от BANKA BOT (${esc(payment.error)}).`,
-        { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+        navKeyboard("menu_buy"),
+        user.balance
       );
     }
 
-    return tgEdit(
-      chatId,
-      messageId,
+    return renderView(
+      msg,
       `💳 <b>Оплата заказа</b>\n\nНомер: <code>${orderId}</code>\nПакет: <b>${pkg.stars} 🌟</b>\nПолучатель: <b>${esc(recipient || "—")}</b>\nСумма: <b>${fmtPrice(pkg.rub)}</b>\nСпособ: <b>${METHODS[method]}</b>\n\nПосле оплаты баланс в боте увеличится автоматически.`,
-      {
-        inline_keyboard: [
-          [{ text: `🔗 Перейти к оплате (${METHODS[method]})`, url: payment.payUrl }],
-          [{ text: "⬅️ В меню", callback_data: "back_main" }],
-        ],
-      }
+      navKeyboard("menu_buy", [
+        [{ text: `🔗 Перейти к оплате (${METHODS[method]})`, url: payment.payUrl }],
+      ]),
+      user.balance
     );
   }
 
   if (data === "menu_sell") {
     await kvDel(db, `state:${tgId}`);
-    const kb = buildPriceKeyboard("sell", SELL_PACKAGES);
-    const text = `⭐️ <b>Выберите пакет для продажи со счёта аккаунта</b> (100 🌟 = ${fmtPrice(SELL_PACKAGES[100].rub)}):`;
-    if (cq.message.photo) return tgSend(chatId, text, kb);
-    return tgEdit(chatId, messageId, text, kb);
+    return renderView(
+      msg,
+      "⭐️ <b>Выберите пакет для продажи</b>",
+      buildPriceKeyboard("sell", SELL_PACKAGES),
+      user.balance
+    );
   }
 
   if (data.startsWith("sell_")) {
@@ -762,24 +802,42 @@ async function handleCallback(cq, db) {
       created_at: new Date().toISOString(),
     });
 
-    const msg =
-      `⭐️ <b>Заявка на продажу звёзд</b>\n\n` +
+    const infoText =
+      `⭐️ <b>Информация о продаже</b>\n\n` +
       `ID: <code>${sellId}</code>\n` +
       `Количество: <b>${pkg.stars} 🌟</b>\n` +
-      `Цена: <b>${fmtPrice(pkg.rub)}</b>\n` +
-      `Для продажи перейдите в бота: <b>${sellBotHandle()}</b>`;
+      `Цена: <b>${fmtPrice(pkg.rub)}</b>`;
 
-    const kb = { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_sell" }]] };
-    if (cq.message.photo) return tgSend(chatId, msg, kb);
-    return tgEdit(chatId, messageId, msg, kb);
+    return renderView(
+      msg,
+      infoText,
+      navKeyboard("menu_sell", [
+        [{ text: "✅ Продать", callback_data: `sellgo_${sellId}` }],
+      ]),
+      user.balance
+    );
+  }
+
+  if (data.startsWith("sellgo_")) {
+    const sellId = data.slice(7);
+    const order = await kvGet(db, `order:${sellId}`, null);
+    const handle = sellBotHandle();
+
+    const text = order
+      ? `⭐️ <b>Продажа звёзд</b>\n\nID: <code>${esc(order.id)}</code>\nКоличество: <b>${order.stars} 🌟</b>\nЦена: <b>${fmtPrice(order.rub)}</b>\n\nПерейдите для продажи: <b>${handle}</b>`
+      : `⭐️ Перейдите для продажи звёзд: <b>${handle}</b>`;
+
+    return renderView(msg, text, navKeyboard("menu_sell"), user.balance);
   }
 
   if (data === "menu_withdraw") {
     await kvDel(db, `state:${tgId}`);
-    const kb = buildWithdrawKeyboard();
-    const text = `🌟 <b>Вывод звёзд с баланса бота</b>\nВаш баланс: <b>${user.balance} 🌟</b>\nВыберите количество:`;
-    if (cq.message.photo) return tgSend(chatId, text, kb);
-    return tgEdit(chatId, messageId, text, kb);
+    return renderView(
+      msg,
+      `🌟 <b>Вывод звёзд</b>\nБаланс: <b>${user.balance} 🌟</b>\nВыберите количество:`,
+      buildWithdrawKeyboard(),
+      user.balance
+    );
   }
 
   if (data.startsWith("wd_")) {
@@ -787,72 +845,75 @@ async function handleCallback(cq, db) {
     if (!Number.isInteger(amount) || amount <= 0) return;
 
     if (user.balance <= 0) {
-      return tgEdit(
-        chatId,
-        messageId,
-        "❌ На балансе бота 0 звёзд — не хватает звёзд для вывода.",
-        { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_withdraw" }]] }
+      return renderView(
+        msg,
+        "❌ На балансе не хватает звёзд для вывода.",
+        navKeyboard("menu_withdraw"),
+        user.balance
       );
     }
 
     if (user.balance < MIN_WITHDRAW_BALANCE) {
-      return tgEdit(
-        chatId,
-        messageId,
-        `🔒 Функция вывода недоступна. Сейчас на балансе <b>${user.balance} 🌟</b>. Чтобы разблокировать вывод, необходимо собрать минимум <b>${MIN_WITHDRAW_BALANCE} 🌟</b>.`,
-        { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_withdraw" }]] }
+      return renderView(
+        msg,
+        `🔒 Функция недоступна. Чтобы разблокировать вывод, необходимо собрать <b>${MIN_WITHDRAW_BALANCE} 🌟</b>.`,
+        navKeyboard("menu_withdraw"),
+        user.balance
       );
     }
 
     if (user.balance < amount) {
-      return tgEdit(
-        chatId,
-        messageId,
-        `❌ Недостаточно звёзд для выбранного пакета (${amount} 🌟). Ваш баланс: <b>${user.balance} 🌟</b>.`,
-        { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_withdraw" }]] }
+      return renderView(
+        msg,
+        `❌ Недостаточно звёзд. Баланс: <b>${user.balance} 🌟</b>.`,
+        navKeyboard("menu_withdraw"),
+        user.balance
       );
     }
 
     await kvSet(db, `state:${tgId}`, { step: "withdraw_recipient", stars: amount });
-    return tgEdit(
-      chatId,
-      messageId,
-      `🌟 <b>Вывод ${amount} 🌟</b>\n\nВведите юзернейм получателя (например, <code>@username</code> или <code>username</code>):`,
-      { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "menu_withdraw" }]] }
+    return renderView(
+      msg,
+      `🌟 <b>Вывод ${amount} 🌟</b>\n\nВведите юзернейм получателя:`,
+      navKeyboard("menu_withdraw"),
+      user.balance
     );
   }
 
   if (data === "menu_send") {
-    const kb = { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] };
-    const text = "📤 Отправьте: <code>/send ID_ПОЛУЧАТЕЛЯ 100</code>";
-    if (cq.message.photo) return tgSend(chatId, text, kb);
-    return tgEdit(chatId, messageId, text, kb);
+    return renderView(
+      msg,
+      "📤 Отправьте: <code>/send ID_ПОЛУЧАТЕЛЯ 100</code>",
+      navKeyboard("back_main"),
+      user.balance
+    );
   }
 
   if (data === "menu_profile") {
     const ref = BOT_USERNAME ? `\nРеф: https://t.me/${BOT_USERNAME}?start=${tgId}` : "";
-    const kb = { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] };
-    const text = `👤 ID: <code>${tgId}</code>\nБаланс: <b>${user.balance} 🌟</b>\nРефералов: <b>${user.referrals_count || 0}</b> (+${REFERRAL_BONUS_STARS} 🌟 за каждого)${ref}`;
-    if (cq.message.photo) return tgSend(chatId, text, kb);
-    return tgEdit(chatId, messageId, text, kb);
+    return renderView(
+      msg,
+      `👤 ID: <code>${tgId}</code>\nБаланс: <b>${user.balance} 🌟</b>\nРефералов: <b>${user.referrals_count || 0}</b> (+${REFERRAL_BONUS_STARS} 🌟 за каждого)${ref}`,
+      navKeyboard("back_main"),
+      user.balance
+    );
   }
 
   if (data === "menu_history") {
     const txs = (await getFreshTxList(db, tgId)).slice(0, 10);
     const lines = txs.length
       ? txs.map((t) => `• ${t.delta > 0 ? "+" : ""}${t.delta} 🌟 — ${esc(t.details)}`).join("\n")
-      : "Пока пусто (записи хранятся 24 часа).";
-    const kb = { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] };
-    const text = `📜 <b>История (24ч)</b>\n\n${lines}`;
-    if (cq.message.photo) return tgSend(chatId, text, kb);
-    return tgEdit(chatId, messageId, text, kb);
+      : "Пока пусто.";
+    return renderView(msg, `📜 <b>История</b>\n\n${lines}`, navKeyboard("back_main"), user.balance);
   }
 
   if (data === "menu_support") {
-    const kb = { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] };
-    const text = "🛟 Напишите сообщение следующим сообщением.";
-    if (cq.message.photo) return tgSend(chatId, text, kb);
-    return tgEdit(chatId, messageId, text, kb);
+    return renderView(
+      msg,
+      "🛟 Напишите сообщение следующим сообщением.",
+      navKeyboard("back_main"),
+      user.balance
+    );
   }
 }
 
@@ -882,7 +943,6 @@ async function creditOrder(db, orderId, source) {
   if (!order) return "Заказ не найден.";
 
   if (order.type === "premium") {
-    // Статус остаётся processing и не меняется на завершённый
     order.status = "processing";
     await kvSet(db, `order:${orderId}`, order);
     await pushTx(db, order.tg_id, 0, `Premium ${order.months} мес. (${order.recipient_username || ""}) — обрабатывается`);
@@ -957,6 +1017,19 @@ const tgEdit = (chatId, messageId, text, replyMarkup = null) =>
       chat_id: chatId,
       message_id: messageId,
       text,
+      parse_mode: "HTML",
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    }),
+  });
+
+const tgEditCaption = (chatId, messageId, caption, replyMarkup = null) =>
+  fetch(`${TELEGRAM_API_BASE}/bot${BOT_TOKEN}/editMessageCaption`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: chatId,
+      message_id: messageId,
+      caption,
       parse_mode: "HTML",
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     }),
