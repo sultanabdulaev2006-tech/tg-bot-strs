@@ -11,3 +11,6 @@ fallthrough = true
 binding = "DB"
 database_name = "DB"
 database_id = "45f1830f-b00b-4bd1-a09e-8337ed9268f4"
+
+[triggers]
+crons = ["0 * * * *"]
