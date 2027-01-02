@@ -9,11 +9,15 @@ import {
   WEBHOOK_PATH,
 } from "./config.js";
 
-const PACKAGES = {
-  200: { stars: 200, rub: 100 },
-  300: { stars: 300, rub: 150 },
-  400: { stars: 400, rub: 200 },
-};
+const STAR_COUNTS = [100, 150, 250, 350, 500, 750, 1000, 1500, 2500, 5000];
+const PRICE_PER_STAR = 1.08;
+const DAILY_BONUS_STARS = 2;
+const DAILY_BONUS_MS = 24 * 60 * 60 * 1000;
+const REFERRAL_BONUS_STARS = 12;
+
+const PACKAGES = Object.fromEntries(
+  STAR_COUNTS.map((stars) => [stars, { stars, rub: Math.round(stars * PRICE_PER_STAR) }])
+);
 
 const METHODS = {
   card: "Карта",
@@ -28,15 +32,33 @@ const MAIN_MENU = {
       { text: "💸 Продать звёзды", callback_data: "menu_sell" },
     ],
     [
+      { text: "🎁 Бонус +2 ★", callback_data: "claim_bonus" },
       { text: "📤 Отправить", callback_data: "menu_send" },
-      { text: "👤 Мой профиль", callback_data: "menu_profile" },
     ],
     [
+      { text: "👤 Мой профиль", callback_data: "menu_profile" },
       { text: "📜 История", callback_data: "menu_history" },
-      { text: "🛟 Поддержка", callback_data: "menu_support" },
     ],
+    [{ text: "🛟 Поддержка", callback_data: "menu_support" }],
   ],
 };
+
+function buildPackageKeyboard(prefix) {
+  const rows = [];
+  for (let i = 0; i < STAR_COUNTS.length; i += 2) {
+    const row = [];
+    for (let j = i; j < i + 2 && j < STAR_COUNTS.length; j++) {
+      const pkg = PACKAGES[STAR_COUNTS[j]];
+      row.push({
+        text: `${pkg.stars} ★ — ${pkg.rub} ₽`,
+        callback_data: `${prefix}_${pkg.stars}`,
+      });
+    }
+    rows.push(row);
+  }
+  rows.push([{ text: "⬅️ Назад", callback_data: "back_main" }]);
+  return { inline_keyboard: rows };
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -93,11 +115,31 @@ async function getUser(db, tgId, username = "") {
   const key = `user:${tgId}`;
   let u = await kvGet(db, key, null);
   if (!u) {
-    u = { tg_id: tgId, username, balance: 0, created_at: new Date().toISOString() };
+    u = {
+      tg_id: tgId,
+      username,
+      balance: 0,
+      invited_by: null,
+      referrals_count: 0,
+      last_bonus_at: 0,
+      created_at: new Date().toISOString(),
+    };
     await kvSet(db, key, u);
-  } else if (username && u.username !== username) {
-    u.username = username;
-    await kvSet(db, key, u);
+  } else {
+    let changed = false;
+    if (username && u.username !== username) {
+      u.username = username;
+      changed = true;
+    }
+    if (typeof u.referrals_count !== "number") {
+      u.referrals_count = 0;
+      changed = true;
+    }
+    if (typeof u.last_bonus_at !== "number") {
+      u.last_bonus_at = 0;
+      changed = true;
+    }
+    if (changed) await kvSet(db, key, u);
   }
   return u;
 }
@@ -173,9 +215,35 @@ async function handleMessage(msg, db) {
   const tgId = msg.from.id;
   const username = msg.from.username || "";
   const text = (msg.text || "").trim();
+  const isNew = !(await kvGet(db, `user:${tgId}`, null));
   const user = await getUser(db, tgId, username);
 
-  if (text === "/start" || text === "/menu") {
+  if (text === "/start" || text.startsWith("/start ") || text === "/menu") {
+    const startParam = text.startsWith("/start ") ? text.slice(7).trim() : "";
+    const refId = Number(startParam);
+
+    if (
+      isNew &&
+      Number.isInteger(refId) &&
+      refId > 0 &&
+      refId !== tgId &&
+      !user.invited_by
+    ) {
+      const inviter = await kvGet(db, `user:${refId}`, null);
+      if (inviter) {
+        user.invited_by = refId;
+        inviter.balance = (inviter.balance || 0) + REFERRAL_BONUS_STARS;
+        inviter.referrals_count = (inviter.referrals_count || 0) + 1;
+        await kvSet(db, `user:${tgId}`, user);
+        await kvSet(db, `user:${refId}`, inviter);
+        await pushTx(db, refId, REFERRAL_BONUS_STARS, `Реферал ${tgId}`);
+        await tgSend(
+          refId,
+          `👥 По вашей ссылке зарегистрировался пользователь <code>${tgId}</code>! Начислено <b>+${REFERRAL_BONUS_STARS} ★</b>.`
+        );
+      }
+    }
+
     return tgSend(chatId, `✨ <b>STARS VAULT</b>\nБаланс: <b>${user.balance} ★</b>`, MAIN_MENU);
   }
 
@@ -237,8 +305,8 @@ async function handleMessage(msg, db) {
     const [, targetStr, starsStr] = text.split(/\s+/);
     const targetId = Number(targetStr);
     const stars = Number(starsStr);
-    if (!Number.isInteger(targetId) || !PACKAGES[stars] || targetId === tgId) {
-      return tgSend(chatId, "Формат: <code>/send ID_ПОЛУЧАТЕЛЯ 200</code> (200, 300, 400 ★)", MAIN_MENU);
+    if (!Number.isInteger(targetId) || !Number.isInteger(stars) || stars <= 0 || targetId === tgId) {
+      return tgSend(chatId, "Формат: <code>/send ID_ПОЛУЧАТЕЛЯ 100</code>", MAIN_MENU);
     }
     if (user.balance < stars) {
       return tgSend(chatId, `Недостаточно звёзд. Баланс: <b>${user.balance} ★</b>.`, MAIN_MENU);
@@ -257,9 +325,6 @@ async function handleMessage(msg, db) {
 
   const ticketId = `ticket:${Date.now()}_${tgId}`;
   await kvSet(db, ticketId, { tg_id: tgId, username, text, at: new Date().toISOString() });
-  if (ADMIN_ID) {
-    await tgSend(ADMIN_ID, `🛟 Тикет <code>${ticketId}</code> от <code>${tgId}</code>:\n${esc(text)}`);
-  }
   await tgSend(chatId, "✅ Сообщение отправлено в поддержку.", MAIN_MENU);
 }
 
@@ -276,15 +341,39 @@ async function handleCallback(cq, db) {
     return tgEdit(chatId, messageId, `✨ <b>STARS VAULT</b>\nБаланс: <b>${user.balance} ★</b>`, MAIN_MENU);
   }
 
+  if (data === "claim_bonus") {
+    const now = Date.now();
+    const leftMs = (user.last_bonus_at || 0) + DAILY_BONUS_MS - now;
+    if (leftMs > 0) {
+      const hours = Math.ceil(leftMs / (60 * 60 * 1000));
+      return tgEdit(
+        chatId,
+        messageId,
+        `⏳ Ежедневный бонус уже получен. Следующий через ~<b>${hours} ч</b>.`,
+        { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+      );
+    }
+
+    user.last_bonus_at = now;
+    user.balance += DAILY_BONUS_STARS;
+    await kvSet(db, `user:${tgId}`, user);
+    await pushTx(db, tgId, DAILY_BONUS_STARS, "Ежедневный бонус");
+
+    return tgEdit(
+      chatId,
+      messageId,
+      `🎁 Вы получили <b>+${DAILY_BONUS_STARS} ★</b>!\nБаланс: <b>${user.balance} ★</b>`,
+      { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]] }
+    );
+  }
+
   if (data === "menu_buy") {
-    return tgEdit(chatId, messageId, "⭐ <b>Выберите пакет для покупки:</b>", {
-      inline_keyboard: [
-        [{ text: "200 ★ — 100 ₽", callback_data: "buy_200" }],
-        [{ text: "300 ★ — 150 ₽", callback_data: "buy_300" }],
-        [{ text: "400 ★ — 200 ₽", callback_data: "buy_400" }],
-        [{ text: "⬅️ Назад", callback_data: "back_main" }],
-      ],
-    });
+    return tgEdit(
+      chatId,
+      messageId,
+      "⭐ <b>Выберите пакет для покупки</b> (100 ★ = 108 ₽):",
+      buildPackageKeyboard("buy")
+    );
   }
 
   if (data.startsWith("buy_")) {
@@ -343,13 +432,6 @@ async function handleCallback(cq, db) {
       created_at: new Date().toISOString(),
     });
 
-    if (ADMIN_ID) {
-      await tgSend(
-        ADMIN_ID,
-        `🧾 <b>Новый заказ</b>\nID: <code>${orderId}</code>\nПокупатель: <code>${tgId}</code>\nПакет: <b>${pkg.stars} ★</b> (${pkg.rub} ₽)\nСпособ: <b>${METHODS[method]}</b>\nAPI: ${payment.ok ? "ссылка создана" : esc(payment.error)}\nПодтвердить: <code>/confirm ${orderId}</code>`
-      );
-    }
-
     if (!payment.ok) {
       return tgEdit(
         chatId,
@@ -373,14 +455,12 @@ async function handleCallback(cq, db) {
   }
 
   if (data === "menu_sell") {
-    return tgEdit(chatId, messageId, "💸 <b>Выберите пакет для продажи:</b>", {
-      inline_keyboard: [
-        [{ text: "200 ★ — 100 ₽", callback_data: "sell_200" }],
-        [{ text: "300 ★ — 150 ₽", callback_data: "sell_300" }],
-        [{ text: "400 ★ — 200 ₽", callback_data: "sell_400" }],
-        [{ text: "⬅️ Назад", callback_data: "back_main" }],
-      ],
-    });
+    return tgEdit(
+      chatId,
+      messageId,
+      "💸 <b>Выберите пакет для продажи</b> (100 ★ = 108 ₽):",
+      buildPackageKeyboard("sell")
+    );
   }
 
   if (data.startsWith("sell_")) {
@@ -406,29 +486,25 @@ async function handleCallback(cq, db) {
     });
     await pushTx(db, tgId, -pkg.stars, `Продажа ${pkg.rub} ₽ (${orderId})`);
 
-    if (ADMIN_ID) {
-      await tgSend(
-        ADMIN_ID,
-        `💸 <b>Заявка на продажу</b>\nID: <code>${orderId}</code>\nПользователь: <code>${tgId}</code>\nПакет: <b>${pkg.stars} ★</b> (${pkg.rub} ₽)`
-      );
-    }
-
     return tgEdit(chatId, messageId, `✅ Заявка <code>${orderId}</code> создана.`, {
       inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "back_main" }]],
     });
   }
 
   if (data === "menu_send") {
-    return tgEdit(chatId, messageId, "📤 Отправьте: <code>/send ID_ПОЛУЧАТЕЛЯ 200</code>", {
+    return tgEdit(chatId, messageId, "📤 Отправьте: <code>/send ID_ПОЛУЧАТЕЛЯ 100</code>", {
       inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "back_main" }]],
     });
   }
 
   if (data === "menu_profile") {
     const ref = BOT_USERNAME ? `\nРеф: https://t.me/${BOT_USERNAME}?start=${tgId}` : "";
-    return tgEdit(chatId, messageId, `👤 ID: <code>${tgId}</code>\nБаланс: <b>${user.balance} ★</b>${ref}`, {
-      inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "back_main" }]],
-    });
+    return tgEdit(
+      chatId,
+      messageId,
+      `👤 ID: <code>${tgId}</code>\nБаланс: <b>${user.balance} ★</b>\nРефералов: <b>${user.referrals_count || 0}</b> (+${REFERRAL_BONUS_STARS} ★ за каждого)${ref}`,
+      { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "back_main" }]] }
+    );
   }
 
   if (data === "menu_history") {
