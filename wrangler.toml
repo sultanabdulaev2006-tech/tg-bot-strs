@@ -6,3 +6,8 @@ compatibility_date = "2026-12-30"
 type = "Data"
 globs = ["**/*.jpg", "**/*.jpeg", "**/*.png"]
 fallthrough = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "DB"
+database_id = "45f1830f-b00b-4bd1-a09e-8337ed9268f4"
