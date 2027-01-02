@@ -1,5 +1,5 @@
 const CONFIG = {
-  BOT_TOKEN: "9209629702:AAEIP_utq3hFk2hNk5blbP062suXTaEgnbs",
+  BOT_TOKEN: "8825875866:AAFBcUxZLtxIq4i2iiiVm_txmKMvFbLrNHI",
   BOT_USERNAME: "Dcbjjffffnjfffbot",
   ADMIN_ID: "7729315191",
   BANK_API_KEY: "bk_live_rPjgIqY-x5Fa4pX6-X896yhkqoYWR9DcQAM2GZXpji0",
