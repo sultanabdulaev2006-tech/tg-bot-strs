@@ -1,12 +1,13 @@
-const CONFIG = {
-  BOT_TOKEN: "8825875866:AAFBcUxZLtxIq4i2iiiVm_txmKMvFbLrNHI",
-  BOT_USERNAME: "Dcbjjffffnjfffbot",
-  ADMIN_ID: "7729315191",
-  BANK_API_KEY: "bk_live_rPjgIqY-x5Fa4pX6-X896yhkqoYWR9DcQAM2GZXpji0",
-  BANK_WEBHOOK_SECRET: "whsec_3e2w6iyalFMba_nNC8-h1Y_Z6gO3jVnEbW8jY5tIrxY",
-  BANK_API_BASE: "https://api.banka.bot",
-  WEBHOOK_PATH: "/banka/webhook",
-};
+import {
+  ADMIN_ID,
+  BANK_API_BASE,
+  BANK_API_KEY,
+  BANK_WEBHOOK_SECRET,
+  BOT_TOKEN,
+  BOT_USERNAME,
+  TELEGRAM_API_BASE,
+  WEBHOOK_PATH,
+} from "./config.js";
 
 const PACKAGES = {
   200: { stars: 200, rub: 100 },
@@ -45,7 +46,7 @@ export default {
       return new Response("OK", { status: 200 });
     }
 
-    if (request.method === "POST" && url.pathname === CONFIG.WEBHOOK_PATH) {
+    if (request.method === "POST" && url.pathname === WEBHOOK_PATH) {
       return handleBankWebhook(request, env, ctx);
     }
 
@@ -60,7 +61,7 @@ export default {
   },
 };
 
-const isAdmin = (id) => String(id) === String(CONFIG.ADMIN_ID).trim();
+const isAdmin = (id) => String(id) === String(ADMIN_ID).trim();
 
 async function kvGet(db, k, fallback = null) {
   const row = await db.prepare("SELECT v FROM kv_store WHERE k = ?").bind(k).first();
@@ -109,15 +110,15 @@ async function pushTx(db, tgId, delta, details) {
 }
 
 async function createBankPayment({ orderId, amountRub, method, stars, tgId }) {
-  if (!CONFIG.BANK_API_KEY || CONFIG.BANK_API_KEY.startsWith("ВСТАВЬ_")) {
+  if (!BANK_API_KEY || BANK_API_KEY.startsWith("ВСТАВЬ_")) {
     return { ok: false, error: "Не задан BANK_API_KEY" };
   }
 
-  const res = await fetch(`${CONFIG.BANK_API_BASE}/v1/payments`, {
+  const res = await fetch(`${BANK_API_BASE}/v1/payments`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${CONFIG.BANK_API_KEY}`,
+      Authorization: `Bearer ${BANK_API_KEY}`,
     },
     body: JSON.stringify({
       amount: amountRub,
@@ -256,8 +257,8 @@ async function handleMessage(msg, db) {
 
   const ticketId = `ticket:${Date.now()}_${tgId}`;
   await kvSet(db, ticketId, { tg_id: tgId, username, text, at: new Date().toISOString() });
-  if (CONFIG.ADMIN_ID) {
-    await tgSend(CONFIG.ADMIN_ID, `🛟 Тикет <code>${ticketId}</code> от <code>${tgId}</code>:\n${esc(text)}`);
+  if (ADMIN_ID) {
+    await tgSend(ADMIN_ID, `🛟 Тикет <code>${ticketId}</code> от <code>${tgId}</code>:\n${esc(text)}`);
   }
   await tgSend(chatId, "✅ Сообщение отправлено в поддержку.", MAIN_MENU);
 }
@@ -342,9 +343,9 @@ async function handleCallback(cq, db) {
       created_at: new Date().toISOString(),
     });
 
-    if (CONFIG.ADMIN_ID) {
+    if (ADMIN_ID) {
       await tgSend(
-        CONFIG.ADMIN_ID,
+        ADMIN_ID,
         `🧾 <b>Новый заказ</b>\nID: <code>${orderId}</code>\nПокупатель: <code>${tgId}</code>\nПакет: <b>${pkg.stars} ★</b> (${pkg.rub} ₽)\nСпособ: <b>${METHODS[method]}</b>\nAPI: ${payment.ok ? "ссылка создана" : esc(payment.error)}\nПодтвердить: <code>/confirm ${orderId}</code>`
       );
     }
@@ -405,9 +406,9 @@ async function handleCallback(cq, db) {
     });
     await pushTx(db, tgId, -pkg.stars, `Продажа ${pkg.rub} ₽ (${orderId})`);
 
-    if (CONFIG.ADMIN_ID) {
+    if (ADMIN_ID) {
       await tgSend(
-        CONFIG.ADMIN_ID,
+        ADMIN_ID,
         `💸 <b>Заявка на продажу</b>\nID: <code>${orderId}</code>\nПользователь: <code>${tgId}</code>\nПакет: <b>${pkg.stars} ★</b> (${pkg.rub} ₽)`
       );
     }
@@ -424,7 +425,7 @@ async function handleCallback(cq, db) {
   }
 
   if (data === "menu_profile") {
-    const ref = CONFIG.BOT_USERNAME ? `\nРеф: https://t.me/${CONFIG.BOT_USERNAME}?start=${tgId}` : "";
+    const ref = BOT_USERNAME ? `\nРеф: https://t.me/${BOT_USERNAME}?start=${tgId}` : "";
     return tgEdit(chatId, messageId, `👤 ID: <code>${tgId}</code>\nБаланс: <b>${user.balance} ★</b>${ref}`, {
       inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "back_main" }]],
     });
@@ -451,7 +452,7 @@ async function handleBankWebhook(request, env) {
   const raw = await request.text();
   const sig = request.headers.get("X-Webhook-Signature") || "";
 
-  if (CONFIG.BANK_WEBHOOK_SECRET && sig && !(await verifyHmac(raw, sig, CONFIG.BANK_WEBHOOK_SECRET))) {
+  if (BANK_WEBHOOK_SECRET && sig && !(await verifyHmac(raw, sig, BANK_WEBHOOK_SECRET))) {
     return new Response("Invalid signature", { status: 401 });
   }
 
@@ -501,7 +502,7 @@ async function verifyHmac(body, sigHeader, secret) {
 }
 
 const tgSend = (chatId, text, replyMarkup = null) =>
-  fetch(`https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/sendMessage`, {
+  fetch(`${TELEGRAM_API_BASE}/bot${BOT_TOKEN}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -513,7 +514,7 @@ const tgSend = (chatId, text, replyMarkup = null) =>
   });
 
 const tgEdit = (chatId, messageId, text, replyMarkup = null) =>
-  fetch(`https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/editMessageText`, {
+  fetch(`${TELEGRAM_API_BASE}/bot${BOT_TOKEN}/editMessageText`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -526,7 +527,7 @@ const tgEdit = (chatId, messageId, text, replyMarkup = null) =>
   });
 
 const tgAnswer = (id) =>
-  fetch(`https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/answerCallbackQuery`, {
+  fetch(`${TELEGRAM_API_BASE}/bot${BOT_TOKEN}/answerCallbackQuery`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ callback_query_id: id }),
